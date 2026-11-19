@@ -1,5 +1,5 @@
 Name:		plexus-archiver
-Version:	4.15.0
+Version:	4.16.0
 Release:	1
 Summary:	Plexus archiver component
 Group:		Development/Java
@@ -37,11 +37,13 @@ BuildSystem:	maven
 BuildOption(install):	--file-name %{name}
 
 %description
-Creates and extracts zip, tar, jar, and related archives. 4.15.0
+Creates and extracts zip, tar, jar, and related archives. 4.16.0
 builds against Plexus Utils 3.6.2, Plexus IO 3.8.1, Commons Compress
 1.28.0, and Commons IO 2.22.0. Snappy is the framed format from
 Commons Compress. Zstandard is left out, matching Commons Compress,
-because zstd-jni is a prebuilt native library. An entry whose
+because zstd-jni is a prebuilt native library. 4.16.0 can build an
+archiver through ServiceLoader, without a dependency-injection
+container, and it buffers uncompressed tar output. An entry whose
 canonical path leaves the destination directory is rejected. An
 existing file is replaced when overwrite is set, and also when the
 file on disk is older than the entry. Reproducible builds force uid
@@ -69,11 +71,17 @@ def sub(path, old, new):
 
 for rel in (
     "src/main/java/org/codehaus/plexus/archiver/tar/PlexusIoTZstdFileResourceCollection.java",
+    "src/main/java/org/codehaus/plexus/archiver/tar/PlexusIoTZstdFileResourceCollectionProvider.java",
     "src/main/java/org/codehaus/plexus/archiver/tar/PlexusIoTarZstdFileResourceCollection.java",
+    "src/main/java/org/codehaus/plexus/archiver/tar/PlexusIoTarZstdFileResourceCollectionProvider.java",
     "src/main/java/org/codehaus/plexus/archiver/tar/TZstdArchiver.java",
+    "src/main/java/org/codehaus/plexus/archiver/tar/TZstdArchiverProvider.java",
     "src/main/java/org/codehaus/plexus/archiver/tar/TZstdUnArchiver.java",
+    "src/main/java/org/codehaus/plexus/archiver/tar/TZstdUnArchiverProvider.java",
     "src/main/java/org/codehaus/plexus/archiver/tar/TarZstdArchiver.java",
+    "src/main/java/org/codehaus/plexus/archiver/tar/TarZstdArchiverProvider.java",
     "src/main/java/org/codehaus/plexus/archiver/tar/TarZstdUnArchiver.java",
+    "src/main/java/org/codehaus/plexus/archiver/tar/TarZstdUnArchiverProvider.java",
     "src/main/java/org/codehaus/plexus/archiver/tar/ZstdTarFile.java",
 ):
     path = Path(rel)
@@ -139,6 +147,19 @@ old = (
 if old not in text:
     raise SystemExit("pom zstd dependency missing")
 pom.write_text(text.replace(old, "", 1))
+for rel in (
+    "src/main/resources/META-INF/services/org.codehaus.plexus.archivers.spi.ArchiverProvider",
+    "src/main/resources/META-INF/services/org.codehaus.plexus.archivers.spi.UnArchiverProvider",
+    "src/main/resources/META-INF/services/org.codehaus.plexus.archivers.spi.PlexusIoResourceCollectionProvider",
+):
+    path = Path(rel)
+    if not path.is_file():
+        raise SystemExit("missing " + rel)
+    lines = path.read_text().splitlines(keepends=True)
+    kept = [ln for ln in lines if "zstd" not in ln.lower()]
+    if len(kept) == len(lines) or not kept:
+        raise SystemExit("zstd service list was not trimmed: " + rel)
+    path.write_text("".join(kept))
 PY
 # Eclipse Sisu reads this index. ArchiverManager and the format
 # handlers are @Named, and nothing classpath-scans them.
@@ -163,6 +184,39 @@ if names:
     dest.mkdir(parents=True, exist_ok=True)
     (dest / "javax.inject.Named").write_text("\n".join(names) + "\n", encoding="utf-8")
 PY
+
+%check
+set -eo pipefail
+export JAVA_HOME=%{_jvmdir}/java-openjdk
+export PATH=$JAVA_HOME/bin:$PATH
+# plexus_io_jar is only for a local build whose plexus-io jar is not
+# installed under %{_javadir}. ABF leaves it unset.
+PIO=%{?plexus_io_jar}%{!?plexus_io_jar:%{_javadir}/plexus-io.jar}
+test -s "$PIO"
+CP="%{buildroot}%{_javadir}/plexus-archiver.jar:$PIO:%{_javadir}/plexus-utils.jar:%{_javadir}/commons-compress.jar:%{_javadir}/commons-io.jar:%{_javadir}/xz.jar:%{_javadir}/slf4j-api.jar:%{_javadir}/javax.annotation.jar"
+mkdir -p check
+cat > check/Smoke.java << 'END'
+import org.codehaus.plexus.archiver.Archiver;
+import org.codehaus.plexus.archiver.manager.NoSuchArchiverException;
+import org.codehaus.plexus.archiver.manager.ServiceLoaderArchiverManager;
+public class Smoke {
+	public static void main(String[] args) throws Exception {
+		ServiceLoaderArchiverManager mgr = new ServiceLoaderArchiverManager();
+		Archiver zip = mgr.getArchiver("zip");
+		boolean zstd = true;
+		try {
+			mgr.getArchiver("zstd");
+		} catch (NoSuchArchiverException ex) {
+			zstd = false;
+		}
+		System.out.println("archiver_ok " + zip.getClass().getSimpleName() + " " + zstd);
+	}
+}
+END
+javac --release 8 -encoding UTF-8 -cp "$CP" -d check check/Smoke.java
+java -cp "check:$CP" Smoke > check/out.txt
+cat check/out.txt
+grep -F -q 'archiver_ok ZipArchiver false' check/out.txt
 
 %files -f .mfiles
 %doc LICENSE README.md ReleaseNotes.md
