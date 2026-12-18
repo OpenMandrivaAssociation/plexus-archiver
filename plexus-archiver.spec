@@ -1,6 +1,6 @@
 Name:		plexus-archiver
 Version:	4.16.0
-Release:	1
+Release:	2
 Summary:	Plexus archiver component
 Group:		Development/Java
 License:	ASL 2.0
@@ -162,7 +162,10 @@ for rel in (
     path.write_text("".join(kept))
 PY
 # Eclipse Sisu reads this index. ArchiverManager and the format
-# handlers are @Named, and nothing classpath-scans them.
+# handlers are @Named, and nothing classpath-scans them. Strip
+# comments first: "Base class for ..." was matched as a type, so
+# JarArchiver never got a "jar" hint and maven-jar-plugin's archiver
+# map stayed empty.
 python - <<'PY'
 import re
 from pathlib import Path
@@ -170,6 +173,8 @@ root = Path("src/main/java")
 names = []
 for path in sorted(root.rglob("*.java")):
     text = path.read_text(encoding="utf-8", errors="replace")
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    text = re.sub(r"//.*?$", "", text, flags=re.M)
     match = re.search(r"\b(?:class|interface|enum)\s+([A-Za-z0-9_]+)", text)
     if not match:
         continue
@@ -179,10 +184,11 @@ for path in sorted(root.rglob("*.java")):
     if not pkg:
         continue
     names.append(pkg.group(1) + "." + match.group(1))
-if names:
-    dest = Path("src/main/resources/META-INF/sisu")
-    dest.mkdir(parents=True, exist_ok=True)
-    (dest / "javax.inject.Named").write_text("\n".join(names) + "\n", encoding="utf-8")
+if "org.codehaus.plexus.archiver.jar.JarArchiver" not in names:
+    raise SystemExit("JarArchiver missing from the Sisu index")
+dest = Path("src/main/resources/META-INF/sisu")
+dest.mkdir(parents=True, exist_ok=True)
+(dest / "javax.inject.Named").write_text("\n".join(names) + "\n", encoding="utf-8")
 PY
 
 %check
